@@ -24,7 +24,9 @@ This is separate from dashboard authentication. Signing out of Nexus does not de
 
 ## First container
 
-[View the deployment form](docs/deploy.png). The screenshot shows the engine access warning in a restricted test session. Local Python controls passed the browser test. Docker lifecycle tests use simulated commands. A live container startup timed out and a successful retry has yet to be verified.
+[View the deployment form](docs/deploy.png). The screenshot shows the engine access warning in a restricted test session. Local Python controls passed the browser test. [A real Docker test passed on Linux](https://github.com/lsreejith443-gif/cloud101/actions/runs/53013380718). The Windows Docker Desktop start previously timed out even from the Containers screen. The updated startup path still needs verification on that machine.
+
+Nexus now chooses an explicit loopback port before creating a container. For an old, never-started container with an automatic binding, Start preserves the original in Docker and creates a replacement from the saved image. If the CLI times out, Nexus checks the same ID for a delayed start before reporting a failure. Restart the Nexus controller to load the changes, then use Start app. Rebuilding is unnecessary for an existing image.
 
 
 Install Git for Windows and Docker Desktop with Linux containers, then restart Nexus after Docker Desktop is running. See https://docs.docker.com/desktop/setup/install/windows-install/ for Windows and WSL prerequisites. The engine status refreshes every 15 seconds.
@@ -52,7 +54,7 @@ Static sites serve only index.html. Keep CSS and JavaScript inline. Both API tem
 
 ## Tests
 
-Run python test_v2.py for the local Git bundle checkout and simulated Docker lifecycle checks.
+Run `python test_v2.py` for the local Git bundle checkout and simulated Docker lifecycle checks. With a working local Linux Docker engine, run `python check_docker.py` to build the Cloud 101 sample, check HTTP 200 and exact page content before and after a stop/start, and verify container ID reuse. The test removes its own temporary container.
 
 ### Browser smoke test
 
