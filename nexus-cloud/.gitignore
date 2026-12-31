@@ -1,0 +1,7 @@
+__pycache__/
+.local/
+.deployments/
+apps/
+.env
+.env.*
+owner.json
