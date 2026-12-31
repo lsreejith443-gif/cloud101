@@ -1,6 +1,6 @@
 const {chromium}=require('playwright-core'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
 const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'nexus-'))
-for(let f of ['controller.py','worker.py','web','owner.py','deploy.py','github_auth.py','example'])fs.cpSync(f,path.join(dir,f),{recursive:true})
+for(let f of ['controller.py','nexus_tls.py','worker.py','web','owner.py','deploy.py','github_auth.py','example'])fs.cpSync(f,path.join(dir,f),{recursive:true})
 let child,browser
 async function launch(){
 child=require('node:child_process').spawn(process.env.TESTPY || 'python',['controller.py','0'],{cwd:dir,env:{...process.env,NEXUS_HOME:path.join(dir,'private')}})
@@ -9,7 +9,25 @@ return (await require('node:events').once(child.stdout,'data'))[0].toString().sp
 }
 ;(async()=>{try{
 let url=await launch()
-browser=await chromium.launch({channel:'chrome'})
+assert.match(url,/^https:\/\/127\.0\.0\.1:/)
+const ca=fs.readFileSync(path.join(dir,'private','tls','dashboard.crt'))
+const crypto=require('node:crypto')
+const pin=crypto.createHash('sha256').update(new crypto.X509Certificate(ca).publicKey.export({type:'spki',format:'der'})).digest('base64')
+// Trust just this disposable public key in the test browser.
+browser=await chromium.launch({channel:'chrome',args:['--ignore-certificate-errors-spki-list='+pin]})
+function api(endpoint,opts={}){
+ return new Promise((resolve,reject)=>{
+  const req=require('node:https').request(endpoint,{...opts,ca,rejectUnauthorized:true},res=>{
+   let data=''
+   res.on('data',chunk=>data+=chunk)
+   res.on('end',()=>resolve({status:res.statusCode,json:()=>JSON.parse(data)}))
+  })
+  req.on('error',reject)
+  req.end(opts.body)
+ })
+}
+await assert.rejects(fetch(url.replace('https:', 'http:')+'/account'))
+assert.equal((await api(url+'/account',{method:'POST',headers:{Origin:url.replace('https:', 'http:'),'Content-Type':'application/json'},body:'{}'})).status,403)
 const p=await browser.newPage({viewport:{width:1280,height:860}})
 p.setDefaultTimeout(5000)
 p.on('pageerror',console.error)
@@ -23,7 +41,7 @@ async function login(setup=false){
  await p.waitForSelector('article')
  return p.evaluate(()=>sessionStorage.nexus)
 }
-assert.equal((await fetch(url+'/api')).status,401)
+assert.equal((await api(url+'/api')).status,401)
 let key=await login(true)
 await p.click('#deploy')
 await p.selectOption('#source','github')
@@ -31,7 +49,7 @@ assert(await p.isVisible('#repo'))
 await p.click('#dismiss')
 await p.click('#logout')
 await p.waitForSelector('#login')
-assert.equal((await fetch(url+'/api',{headers:{'X-Nexus':key}})).status,401)
+assert.equal((await api(url+'/api',{headers:{'X-Nexus':key}})).status,401)
 await p.fill('[name=username]','testuser')
 await p.fill('[name=password]',password+'wrong')
 await p.click('#enter')
@@ -40,7 +58,7 @@ key=await login()
 await p.waitForSelector('article')
 console.log('Dashboard loaded')
 await p.screenshot({path:path.join(dir,'nexus.png')})
-let state=async()=>await (await fetch(url+'/api',{headers:{'X-Nexus':key}})).json()
+let state=async()=>await (await api(url+'/api',{headers:{'X-Nexus':key}})).json()
 let original=(await state()).apps[0]
 assert.equal(original.state,'Running')
 assert.match(await (await fetch('http://127.0.0.1:'+original.port)).text(),/is live/)
@@ -58,10 +76,10 @@ await p.getByText('test-site',{exact:true}).first().waitFor({state:'attached'})
 assert.equal((await state()).apps.length,4)
 await p.setViewportSize({width:375,height:800})
 assert(await p.evaluate(()=>document.documentElement.scrollWidth<=375))
-assert.equal((await fetch(url+'/api',{method:'POST'})).status,403)
+assert.equal((await api(url+'/api',{method:'POST'})).status,403)
 child.kill()
 url=await launch()
 key=await login()
 assert((await state()).apps.some(a=>a.name==='test-site'))
 console.log('PASS')
-}finally{child?.kill();await browser?.close()}})()
+}finally{child?.kill();await browser?.close();fs.rmSync(dir,{recursive:true,force:true,maxRetries:5})}})()

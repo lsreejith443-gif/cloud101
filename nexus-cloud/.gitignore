@@ -5,3 +5,9 @@ apps/
 .env
 .env.*
 owner.json
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+tls/

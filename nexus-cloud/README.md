@@ -8,9 +8,27 @@ Nexus Cloud is a single-owner dashboard for running Python services and experime
 
 Clone this repository and open the `nexus-cloud` directory. The Dockerfile at the repository root serves the separate Cloud 101 demo on port 521.
 
-Double-click **Start Nexus.cmd** in Windows. Keep that window open. The dashboard opens at http://127.0.0.1:8787. Press Ctrl+C in the terminal to stop all workers and the dashboard. Closing a browser tab leaves the server running.
+Install the HTTPS dependency with `python -m pip install -r requirements.txt` using the interpreter that runs Nexus. If the launcher already has `cryptography` 42 or newer, skip this step.
+
+Double-click **Start Nexus.cmd** in Windows. Keep that window open. The dashboard opens at https://127.0.0.1:8787. Press Ctrl+C in the terminal to stop all workers and the dashboard. Closing a browser tab leaves the server running.
 
 The launcher uses the bundled Codex Python if available, then falls back to Python on PATH. With Python 3.10+ you can also run `python controller.py 8787 --open`. Change 8787 to 8788 if occupied.
+
+## Dashboard HTTPS
+
+The dashboard, sign-in and API accept TLS 1.2 or newer on loopback only. Use the exact address above. Old HTTP bookmarks will fail. Managed applications and internal health checks still use their own loopback HTTP ports.
+
+The first launch generates a self-signed, server-only certificate for 127.0.0.1 and a private key in the owner's NexusCloud folder under `tls` (or `NEXUS_HOME/tls`). Keep the key private. Nexus does not change browser or Windows trust settings. A fresh browser may show a certificate warning. Do not bypass the warning or enter credentials until you have verified trust.
+
+For a browser-trusted connection, use a certificate issued by a development authority you already trust with the IP subject alternative name 127.0.0.1. Set both variables in PowerShell before starting Nexus. Supply a PEM certificate chain and matching unencrypted PEM key kept outside the repository.
+
+```powershell
+$env:NEXUS_TLS_CERT = "C:\certs\nexus.crt"
+$env:NEXUS_TLS_KEY = "C:\certs\nexus.key"
+python controller.py 8787 --open
+```
+
+The generated certificate lasts 90 days. To renew, stop Nexus, move both generated files to a private backup directory, restart and verify the new certificate. Incomplete, expired or mismatched credentials prevent startup. There is no HTTP fallback.
 
 ## Sign in
 

@@ -1,6 +1,7 @@
 """Nexus Cloud local controller. Run with Python 3.10+."""
 import json
 import re
+import nexus_tls
 import owner
 import deploy
 import github_auth
@@ -10,7 +11,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.request import build_opener, ProxyHandler
 
@@ -119,6 +120,8 @@ class Dashboard(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -207,9 +210,10 @@ class Dashboard(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv)>1 else 8787
-    with ThreadingHTTPServer(("127.0.0.1", port), Dashboard) as server:
+    tls = nexus_tls.context(owner.home)
+    with nexus_tls.DashboardServer(("127.0.0.1", port), Dashboard, tls) as server:
         HOST = f"127.0.0.1:{server.server_port}"
-        URL = "http://" + HOST
+        URL = "https://" + HOST
         APPS.mkdir(exist_ok=True)
         fresh = not any(APPS.glob("*/template.txt"))
         if fresh:
