@@ -25,6 +25,10 @@ last_check = -100
 status = "Checking"
 
 
+class CommandTimeout(ValueError):
+    pass
+
+
 def command(*args, cwd=None, timeout=30):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -33,7 +37,7 @@ def command(*args, cwd=None, timeout=30):
                                 timeout=timeout, text=True, errors="replace",
                                 stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        raise ValueError(f"{args[0]} {args[1]} timed out after {timeout}s. Check Docker Desktop." if args[0]=="docker" else f"{args[0]} timed out after {timeout}s.")
+        raise CommandTimeout(f"{args[0]} {args[1]} timed out after {timeout}s. Check Docker Desktop." if args[0]=="docker" else f"{args[0]} timed out after {timeout}s.")
     except FileNotFoundError:
         raise ValueError(f"Install {args[0]} and restart Nexus.")
     if result.returncode:
@@ -122,10 +126,11 @@ class Container:
         self.problem = ""
         self.stage = "Docker connection"
         try:
-            if engine(True) != "Ready":
-                raise ValueError("Docker unavailable: "+status)
+            current = engine(True)
+            if current != "Ready":
+                raise ValueError("Docker unavailable: "+current)
             if self.cid:
-                self.sync()
+                self.sync(migrate=action in ("start","restart"))
             if action == "build" or (action == "start" and not self.config.get("image")):
                 self.build()
             if action in ("restart","stop","build"):
@@ -140,7 +145,7 @@ class Container:
             self.state = "Running" if self.port else "Stopped"
         except (ValueError,OSError) as e:
             self.state = "Running" if self.port else "Failed"
-            self.problem = self.stage + " — " + str(e)[:460]
+            self.problem = self.stage + " - " + str(e)[:460]
             self.log(self.name,self.problem,"warn")
 
     def build(self):
@@ -154,7 +159,7 @@ class Container:
                 folder = Path(temp)/"repo"
                 revision = checkout(repo,folder,self.config.get("github"))
             self.stage = "Docker build"
-            self.log(self.name,"Building Docker image · "+revision[:12])
+            self.log(self.name,"Building Docker image - "+revision[:12])
             iid = Path(temp)/"image"
             command("docker","build","--iidfile",str(iid),str(folder),timeout=600)
             image = iid.read_text().strip()
@@ -169,7 +174,7 @@ class Container:
         self.config.pop("cid",None)
         self.save()
 
-    def sync(self):
+    def sync(self, migrate=False):
         info = command("docker","ps","-a","--no-trunc","--filter","id="+self.cid,
                        "--filter","label=nexus.app="+self.name,"--format","{{.ID}} {{.State}}",timeout=5)
         if not info:
@@ -178,13 +183,26 @@ class Container:
         cid, state = info.split()
         if cid != self.cid:
             raise ValueError("Unexpected container identity")
+        if migrate and state == "created" and not self.config.get("host_port") and self.config.get("image"):
+            # Only migrate a never-started container. Preserve its original ID in Docker.
+            details = command("docker","inspect","--type","container","--format",
+                              "{{.Image}} {{json .HostConfig.PortBindings}}",self.cid,timeout=5)
+            image, _, bindings = details.partition(" ")
+            legacy = {str(self.config["internal"])+"/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}
+            if image == self.config["image"] and json.loads(bindings) == legacy:
+                self.log(self.name,"Preserving unstarted container "+self.cid[:12]+" and switching to an explicit port.")
+                self.forget()
+                return
         if state != "running":
             self.port = None
         elif not self.port:
             self.attach()
+            self.problem = ""
 
     def pending_container(self, port):
         """Recover an unstarted Nexus container left by an interrupted create."""
+        if not self.config.get("host_port"):
+            return None
         ids = command("docker","ps","-a","--no-trunc","--filter","status=created",
                       "--filter","label=nexus.app="+self.name,"--format","{{.ID}}")
         for cid in ids.splitlines():
@@ -196,7 +214,7 @@ class Container:
             if image != self.config["image"]:
                 continue
             mapping = json.loads(bindings)
-            if mapping == {port+"/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}:
+            if mapping == {port+"/tcp":[{"HostIp":"127.0.0.1","HostPort":str(self.config["host_port"])}]}:
                 self.log(self.name,"Recovered previously created container "+cid[:12])
                 return cid
 
@@ -207,9 +225,14 @@ class Container:
             cid = self.pending_container(port)
             if not cid:
                 self.stage = "Creating container"
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1",0))
+                    host_port = sock.getsockname()[1]
+                self.config["host_port"] = host_port
+                self.save()
                 cid = command("docker","create","--memory=512m","--cpus=1",
                               "--pids-limit=128","--security-opt=no-new-privileges",
-                              "--label","nexus.app="+self.name,"--publish","127.0.0.1::"+port,
+                              "--label","nexus.app="+self.name,"--publish",f"127.0.0.1:{host_port}:{port}",
                               self.config["image"],timeout=60)
             if not re.fullmatch("[a-f0-9]{64}",cid):
                 raise ValueError("Invalid container ID from Docker.")
@@ -218,15 +241,33 @@ class Container:
             self.save()
         self.stage = "Starting container"
         self.log(self.name,"Starting saved container "+self.cid[:12])
-        command("docker","start",self.cid,timeout=60)
+        try:
+            command("docker","start",self.cid,timeout=60)
+        except CommandTimeout as exc:
+            self.stage = "Checking delayed start"
+            self.log(self.name,str(exc)+" Checking the same container.","warn")
+            for delay in (0,2,4):
+                time.sleep(delay)
+                try:
+                    self.sync()
+                except (ValueError,OSError):
+                    continue
+                if self.port:
+                    return
+                if not self.cid:
+                    break
+            raise ValueError("Docker did not confirm startup. Check Docker Desktop > Containers. If Start also hangs there, restart Docker Desktop, then retry Start in Nexus.") from exc
         self.stage = "Reading published port"
         self.attach()
 
     def attach(self):
         port = str(self.config["internal"])
         try:
-            mapping = command("docker","port",self.cid,port+"/tcp")
-            self.port = int(mapping.splitlines()[0].rsplit(":",1)[1])
+            mapping = command("docker","port",self.cid,port+"/tcp",timeout=5)
+            match = re.fullmatch(r"127\.0\.0\.1:([0-9]{1,5})",mapping)
+            if not match or not 1 <= int(match[1]) <= 65535:
+                raise ValueError("Invalid local binding")
+            self.port = int(match[1])
         except (ValueError,IndexError,OSError):
             raise ValueError("No published port. Inspect this container in Docker Desktop.")
         self.started = time.monotonic()

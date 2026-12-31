@@ -1,0 +1,18 @@
+name: Nexus Docker check
+on:
+  push:
+    branches: [main]
+    paths: ['nexus-cloud/**', '.github/workflows/nexus-docker.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 nexus-cloud/test_v2.py
+      - run: python3 nexus-cloud/check_docker.py

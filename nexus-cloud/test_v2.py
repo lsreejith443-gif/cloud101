@@ -58,7 +58,7 @@ class DeploymentTests(unittest.TestCase):
                         return ""
                     return "b"*64+" "+("exited" if calls[-2][1]=="stop" else "running")
                 if args[1]=="create":
-                    self.assertIn("127.0.0.1::8080",args)
+                    self.assertRegex(args[args.index("--publish")+1],r"^127\.0\.0\.1:[1-9][0-9]{0,4}:8080$")
                     return "b"*64
                 if args[1]=="port":
                     return "127.0.0.1:50001"
@@ -77,14 +77,14 @@ class DeploymentTests(unittest.TestCase):
                 app.execute("stop")
                 self.assertIsNone(app.port)
                 self.assertEqual(app.config["cid"],"b"*64)
-                self.assertEqual([a[1] for a in calls],["build","ps","create","start","port","ps","ps","stop","start","port","ps","stop"])
+                self.assertEqual([a[1] for a in calls],["build","create","start","port","ps","ps","stop","start","port","ps","stop"])
 
     def test_recover_timeout(self):
         image = "sha256:"+"a"*64
         cid = "d"*64
         with tempfile.TemporaryDirectory() as temp, patch.object(deploy,"STORE",Path(temp)), patch.object(deploy,"engine",return_value="Ready"), patch.object(deploy.Container,"follow"):
-            app = deploy.Container("demo",dict(repo="example",internal=521,image=image),print)
-            mapping = '{"521/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}'
+            app = deploy.Container("demo",dict(repo="example",internal=521,host_port=49521,image=image),print)
+            mapping = '{"521/tcp":[{"HostIp":"127.0.0.1","HostPort":"49521"}]}'
             with patch.object(deploy,"command",side_effect=[cid,image+" "+mapping,ValueError("timeout")]) as call:
                 app.execute("start")
                 self.assertEqual([c.args[1] for c in call.call_args_list],["ps","inspect","start"])
@@ -97,6 +97,27 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual([c.args[1] for c in call.call_args_list],["ps","start","port"])
                 self.assertEqual(restored.port,49521)
 
+
+    def test_late_start(self):
+        cid = "e"*64
+        app = deploy.Container("demo",dict(repo="example",internal=521,cid=cid,image="sha256:"+"a"*64,host_port=51000),print)
+        with patch.object(deploy,"engine",return_value="Ready"), patch.object(app,"follow"), patch("deploy.time.sleep"), patch.object(deploy,"command",side_effect=[
+                cid+" created",deploy.CommandTimeout("timeout"),cid+" created",cid+" running","127.0.0.1:51000"]) as calls:
+            app.execute("start")
+            self.assertEqual(app.state,"Running")
+            self.assertEqual(app.problem,"")
+            self.assertEqual([c.args[1] for c in calls.call_args_list],["ps","start","ps","ps","port"])
+
+    def test_migrate_created(self):
+        cid, image = "b"*64, "sha256:"+"a"*64
+        binding = '{"521/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}'
+        with tempfile.TemporaryDirectory() as temp, patch.object(deploy,"STORE",Path(temp)), patch.object(deploy,"engine",return_value="Ready"), patch.object(deploy.Container,"follow"):
+            app = deploy.Container("demo",dict(repo="example",internal=521,cid=cid,image=image),print)
+            with patch.object(deploy,"command",side_effect=[cid+" created",image+" "+binding,"c"*64,"","127.0.0.1:51000"]) as calls:
+                app.execute("start")
+                self.assertEqual(app.state,"Running")
+                self.assertEqual([c.args[1] for c in calls.call_args_list],["ps","inspect","create","start","port"])
+                self.assertIn("127.0.0.1:"+str(app.config["host_port"])+":521",calls.call_args_list[2].args)
 
 if __name__ == "__main__":
     unittest.main()
